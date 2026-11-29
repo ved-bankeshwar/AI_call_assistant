@@ -82,13 +82,13 @@ The same turn as phase 1. The typed line is replaced by Wispr. Wispr Flow is alr
 
 The reply text is already decided. This phase only plays it.
 
-Kokoro and the Arnav Qwen voice each write a wav of that same sentence. A switch at the top of the voice file picks which one plays on the call. Qwen is the cloned voice. Kokoro is the fast one. We keep both until we have heard them on the same answers.
+`talk.py` plays the reply after it is printed. `VOICE` at the top is `kokoro` or `arnav`. Kokoro is the fast one and the default on the call. Start it yourself with `kokoro.bat` in a second terminal, and close that window to stop it. The app does not launch Kokoro. Arnav is the Qwen clone of `tts_scripts/ref/arnav.wav`, using the transcript in `arnav.txt`. `python talk.py --both "the sentence"` writes both wavs without playing. `stop()` cuts playback for phase 4.
 
 **Test.** One template sentence, two wav files, both audible, same words.
 
 ### Phase 4 — The call
 
-The mic stays open, including while a voice is playing. This is not push-to-talk.
+This is the microphone loop in `app.py`. The mic stays open, including while a voice is playing. This is not push-to-talk.
 
 Two steps, because Jev never hears audio:
 
@@ -107,26 +107,22 @@ Kokoro and Arnav stay for English lines. A Hindi or Hinglish line uses Sarvam's 
 
 ### Phase 6 — Docker
 
-The whole platform starts with one command. Two containers:
+The app and Kokoro each have a container. The transcript stays on Supabase, using `DATABASE_URL` from `.env`. There is no Postgres container.
 
 | Container | What it runs |
 | --- | --- |
-| `db` | Postgres. The transcript and the escalations live here. The data volume survives a restart. |
-| `app` | The Python turn: MiniLM, the Excel search, Jev, Gemini, Kokoro, and the Arnav voice. |
+| `app` | The Python turn: MiniLM, the Excel search, Jev, and Gemini. |
+| `kokoro` | Kokoro, loaded once. The app sends it a sentence and plays the wav it returns. |
 
-`docker-compose.yml` wires them. The app's `DATABASE_URL` points at `db`, not at localhost. `homestay.xlsx` is a mounted file, so the owner can edit nights and the container sees the save. Model weights sit on a mounted cache, so a rebuild does not download Kokoro and Qwen again. Keys stay in `.env` and are passed in. They are not copied into the image.
+Wispr stays on the Windows desktop because it owns the microphone. `docker compose up` starts both containers. `homestay.xlsx` is mounted into the app, so an edit on the host is what the container reads. Kokoro uses the model cache already in `tts_scripts/.cache`. MiniLM uses a Docker volume. Keys stay in `.env` and are passed in. They are not copied into the image. The Kokoro image installs the CPU build of PyTorch.
 
-Wispr stays on the Windows desktop. It is the installed app, and it owns the microphone. The container receives text or a wav. It does not capture the mic. Playback of the reply wav can be the container writing a file and the host playing it.
-
-**Test.** `docker compose up`. A typed pets question against the app container returns the pets template. A booking line is an escalation row inside `db`. Stop the containers, start them again, and the conversation is still there. The Excel file on the host is unchanged.
+**Test.** `docker compose up`. A typed pets question against the app container returns the pets template and is saved in Supabase. A booking line is an escalation row there. The Excel file on the host is unchanged.
 
 ### Phase 7 — Run the independent steps together
 
 This is the last phase. The answers stay the same. The wait gets shorter because steps that do not need each other stop taking turns.
 
-Today, after the guest's words are known, the turn waits on each of these in order: save the line, ask Jev if it is a booking, ask Jev if the guest is leaving, embed the line, search, fill the template, ask Jev if the wording is fit, then maybe Gemini. The microphone also stays on the word `listening...` while Wispr and those calls run, so the pause feels longer than the recording.
-
-Once the text exists, these three start together:
+Once the guest's words are known, these three start together:
 
 - Save the guest line.
 - One Jev call with both questions: is this a booking, and is the guest leaving? Two questions in one call, not two round trips.
@@ -183,7 +179,7 @@ Nothing in these files writes a guest name, a booking, or a change to `dates`.
 - `is_booking(text)` asks Jev if the guest wants the room booked, held, or paid for. A meal they would pay for, a price, and "is the room booked" are not bookings. No key, or a failed call, returns no.
 - `wants_stop(text)` asks Jev if the guest is ending the call. No key, or a failed call, returns no and the call continues.
 - `wording_ok(guest_text, sentence)` asks Jev if that sentence sounds spoken and answers the guest. Returns yes or no. No key, or a failed call, returns yes and we speak the template.
-- `label_utterance(text)` is phase 4. Jev returns `interference`, `booking`, or `question`.
+- `label_utterance(text)` asks Jev for `interference`, `booking`, or `question` when the guest talks over the reply. A failed call returns `question`.
 
 `speak.py`
 

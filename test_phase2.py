@@ -6,6 +6,7 @@ Needs the Wispr Flow app logged in on this machine. The spoken line is
 generated with the Windows voice, then sent to Wispr.
 """
 
+import asyncio
 import struct
 import subprocess
 import wave
@@ -54,7 +55,7 @@ def main():
 
     app.load_env()
     rows = search.load_rows(app.WORKBOOK)
-    reply, stopped = app.one_turn(text, rows, None, "local")
+    reply, stopped, _audio = asyncio.run(app.one_turn(text, rows, None, "local"))
     assert "breakfast" in reply.lower(), reply
     assert stopped is False
     print(f"agent> {reply}")

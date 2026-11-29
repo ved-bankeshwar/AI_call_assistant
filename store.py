@@ -17,7 +17,7 @@ def open_database():
         print("DATABASE_URL is not set. This conversation will not be saved.")
         return None
     try:
-        connection = psycopg.connect(url, row_factory=dict_row, connect_timeout=3)
+        connection = psycopg.connect(url, row_factory=dict_row, connect_timeout=3, autocommit=True)
     except psycopg.OperationalError as error:
         print(f"Database is not reachable, so this conversation will not be saved. {error}")
         return None

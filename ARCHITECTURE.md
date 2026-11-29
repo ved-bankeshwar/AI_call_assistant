@@ -6,7 +6,7 @@ The old `llm/` and `tts_scripts/` folders are earlier experiments. This app does
 
 The code stays easy to read. One file owns one step of the turn, with short functions and plain variable names. It does not need to be clever or heavily optimized. The hot path still has to feel quick: the vectors are already in the Excel file, and a template is spoken as soon as Jev says the sentence is fine. Before the search, Jev decides whether the line is a booking and whether the guest is leaving. If either call fails, the line stays a question and the call continues.
 
-The platform ships in Docker. Postgres is one container. The turn, MiniLM, Kokoro, and the Arnav voice are the other. The Excel file is mounted in, so the owner still edits it on the host. Wispr stays on the desktop, because it owns the microphone.
+The platform ships as two containers: the app and Kokoro. The transcript stays on Supabase. The Excel file is mounted in, so the owner still edits it on the host. Wispr stays on the desktop, because it owns the microphone.
 
 ## One turn
 
@@ -103,7 +103,7 @@ An escalation row stores the conversation, the turn number, the reason `booking`
 
 ## What is saved
 
-Postgres, when `DATABASE_URL` is set.
+Supabase, when `DATABASE_URL` is set.
 
 - `conversations` — one row from the moment the guest starts until they stop.
 - `turns` — every guest line and every reply, in order (`turn_index`), with the time, the language, and where the reply came from: `template`, `gemini`, `escalation`, or `unsure`. A goodbye is stored as `template`.

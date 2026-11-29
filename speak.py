@@ -25,7 +25,7 @@ def rewrite(guest_text, sentence, rows, history):
         "Rewrite the reply in one or two short spoken sentences.\n"
         f"Reply in {language}.\n"
         "Use the conversation for context. Use only the facts below for anything about the stay.\n"
-        "Do not add a price, a date, a distance, or a rule.\n"
+        "Keep every number that is already in the facts. Do not invent a price, a date, a distance, or a rule.\n"
         "Keep every room, status, and date from the facts. Say each date as a day and month, such as 6 December 2026.\n"
         "Do not replace a date with a phrase such as the second night.\n"
         "Do not confirm a booking, a hold, or a payment.\n\n"

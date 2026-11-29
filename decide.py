@@ -6,48 +6,46 @@ whether a near row actually answers them, and whether a reply is fit to say.
 
 import os
 
-from typesafe_sdk import Choice, RetryPolicy, TypeSafeClient
+from typesafe_sdk import AsyncTypeSafeClient, Choice, RetryPolicy
 
 JEV_MODEL = "typesafe/jev-1.14"
 JEV_BASE_URL = "https://api.aicredits.in"
 JEV_TIMEOUT = 8
 
-def is_booking(text):
-    """Jev: is the guest asking to book, hold, or pay for the room?
+async def opening(text):
+    """One Jev call: is this a booking, and is the guest leaving?
 
-    Paying for a meal, asking a price, or asking if a night is booked is not a booking.
-    No key, or a failed call, means no. The line stays a question.
+    A failed call means neither. The line stays a question and the call continues.
     """
-    choice = _ask(
+    choices = await _choices(
         f"Guest: {text}",
-        "Is the guest asking us to book, hold, or take payment for the room?",
-        "They want the room reserved, held, confirmed, or paid for.",
-        "They are asking about the stay. A meal they would pay for, a price, or whether a night is already booked is not a booking.",
+        {
+            "booking": Choice(
+                instructions="Is the guest asking us to book, hold, or take payment for the room?",
+                criteria={
+                    "yes": "They want the room reserved, held, confirmed, or paid for.",
+                    "no": "They are asking about the stay. A meal they would pay for, a price, or whether a night is already booked is not a booking.",
+                },
+            ),
+            "leaving": Choice(
+                instructions="Is the guest ending the call?",
+                criteria={
+                    "yes": "They said goodbye, or they asked to stop, hang up, or end the conversation.",
+                    "no": "They are still talking about the stay. Thanks or ok is not goodbye.",
+                },
+            ),
+        },
     )
-    return choice == "yes"
+    return choices.get("booking") == "yes", choices.get("leaving") == "yes"
 
 
-def wants_stop(text):
-    """Jev: is the guest ending the call?
-
-    No key, or a failed call, means no. The call continues.
-    """
-    choice = _ask(
-        f"Guest: {text}",
-        "Is the guest ending the call?",
-        "They said goodbye, or they asked to stop, hang up, or end the conversation.",
-        "They are still talking about the stay. Thanks or ok is not goodbye.",
-    )
-    return choice == "yes"
-
-
-def is_small_talk(text):
+async def is_small_talk(text):
     """Jev: is this only a greeting, thanks, or how-are-you?
 
     A question about the stay, and a question we cannot answer, are not small talk.
     No key, or a failed call, means no.
     """
-    choice = _ask(
+    choice = await _yes_no(
         f"Guest: {text}",
         "Is the guest only making small talk, with no question to look up?",
         "A greeting, thanks, how are you, or another polite remark.",
@@ -56,7 +54,7 @@ def is_small_talk(text):
     return choice == "yes"
 
 
-def answers_guest(guest_text, sentence):
+async def answers_guest(guest_text, sentence):
     """Jev: does this near match actually answer the guest?
 
     Used only when the score is below the floor and still above the review line.
@@ -64,7 +62,7 @@ def answers_guest(guest_text, sentence):
     """
     if not sentence.strip():
         return False
-    choice = _ask(
+    choice = await _yes_no(
         f"Guest: {guest_text}\nPossible answer: {sentence}",
         "Does this answer what the guest asked?",
         "It is about the same thing the guest asked.",
@@ -73,14 +71,14 @@ def answers_guest(guest_text, sentence):
     return choice == "yes"
 
 
-def wording_ok(guest_text, sentence):
+async def wording_ok(guest_text, sentence):
     """Jev: does this sentence sound spoken, and does it answer the guest?
 
     No key, or a failed call, means yes. The template is spoken as it is.
     """
     if not sentence.strip():
         return True
-    choice = _ask(
+    choice = await _yes_no(
         f"Guest: {guest_text}\nReply: {sentence}",
         "Would a host say this reply on the call, and does it answer the guest?",
         "It is understandable when spoken, and it answers the guest.",
@@ -91,34 +89,34 @@ def wording_ok(guest_text, sentence):
     return choice == "yes"
 
 
-def _ask(state, instructions, yes, no):
+async def _yes_no(state, instructions, yes, no):
     """One Jev yes or no. None when there is no key or the call fails."""
+    choices = await _choices(
+        state,
+        {"answer": Choice(instructions=instructions, criteria={"yes": yes, "no": no})},
+    )
+    return choices.get("answer")
+
+
+async def _choices(state, questions):
+    """Jev choices for one state. Empty when there is no key or the call fails."""
     key = os.environ.get("AICREDITS_API_KEY", "").strip() or os.environ.get("AI_GATEWAY_API_KEY", "").strip()
     if not key or not state.strip():
-        return None
+        return {}
     model = os.environ.get("JEV_MODEL", JEV_MODEL).strip() or JEV_MODEL
     if model in {"jev-latest", "typesafe-ai/jev", "jev"}:
         model = JEV_MODEL
     try:
-        with TypeSafeClient(
+        async with AsyncTypeSafeClient(
             api_key=key,
             base_url=JEV_BASE_URL,
             timeout=JEV_TIMEOUT,
             retry=RetryPolicy(max_retries=0),
         ) as client:
-            response = client.system_one(
-                model=model,
-                state=state,
-                questions={
-                    "answer": Choice(
-                        instructions=instructions,
-                        criteria={"yes": yes, "no": no},
-                    ),
-                },
-            )
-        return response.choices["answer"].choice
+            response = await client.system_one(model=model, state=state, questions=questions)
+        return {name: answer.choice for name, answer in response.choices.items()}
     except Exception as error:
         status = getattr(error, "status_code", None)
         detail = f" {status}" if status else ""
         print(f"jev skipped: {type(error).__name__}{detail}")
-        return None
+        return {}

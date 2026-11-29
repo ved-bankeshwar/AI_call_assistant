@@ -13,16 +13,23 @@ Jev decides when the guest is ending the call.
 Facts, questions, templates, and vectors come from homestay.xlsx. Keys come from .env.
 """
 
+import asyncio
 import os
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 
 import decide
 import listen
 import sample_workbook
+import talk
 import search
 import speak
 import store
+
+_DB = ThreadPoolExecutor(max_workers=1, thread_name_prefix="db")
 
 ROOT = Path(__file__).resolve().parent
 WORKBOOK = ROOT / "homestay.xlsx"
@@ -34,6 +41,7 @@ HANDOFF = (
 )
 UNSURE = "I don't have that written down. The owner will call you back."
 SMALL_TALK = "You're welcome. What would you like to know about the stay?"
+SORRY = "Sorry, go ahead."
 MISSING_NIGHTS = "I don't have those nights written down. The owner will call you back."
 GOODBYE = "Okay, I'll stop here."
 
@@ -66,42 +74,67 @@ def guess_language(text):
     return "english"
 
 
-def one_turn(guest_text, rows, connection, conversation_id):
-    """Save the line. A booking goes to the owner. Jev decides if the guest is leaving.
+async def run_db(fn, *args):
+    """Database work stays on one thread. The connection is not safe to share."""
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(_DB, partial(fn, *args))
 
-    Returns the reply and whether the conversation has ended.
+
+async def one_turn(guest_text, rows, connection, conversation_id, voice=None):
+    """Save the line, ask Jev, and embed the line at the same time.
+
+    voice, when given, runs beside the reply save. It receives the reply.
+    Returns the reply, whether the call ended, and whatever voice returned.
     """
     language = guess_language(guest_text)
-    turn_index = store.save_turn(connection, conversation_id, "user", guest_text, language, None)
+    turn_index, (booking, leaving), vector = await asyncio.gather(
+        run_db(store.save_turn, connection, conversation_id, "user", guest_text, language, None),
+        decide.opening(guest_text),
+        asyncio.to_thread(search.embed_sentence, guest_text),
+    )
 
-    if decide.is_booking(guest_text):
-        store.save_escalation(connection, conversation_id, turn_index)
-        store.save_turn(connection, conversation_id, "agent", HANDOFF, language, "escalation")
+    if booking:
         print("(booking, escalation)")
-        return HANDOFF, False
+        audio = await _speak_saved(
+            voice,
+            HANDOFF,
+            _save_booking(connection, conversation_id, turn_index, language),
+        )
+        return HANDOFF, False, audio
 
-    if decide.wants_stop(guest_text):
-        store.save_turn(connection, conversation_id, "agent", GOODBYE, "english", "template")
-        store.end_conversation(connection, conversation_id)
+    if leaving:
         print("(stop)")
-        return GOODBYE, True
+        audio = await _speak_saved(
+            voice,
+            GOODBYE,
+            _save_goodbye(connection, conversation_id),
+        )
+        return GOODBYE, True, audio
 
-    found = search.nearest_rows(rows, guest_text)
+    found = search.nearest_rows(rows, guest_text, vector=vector)
     reviewed = False
     if not found["confident"]:
-        if decide.is_small_talk(guest_text):
-            reply = speak.chat(guest_text, _history(guest_text, connection, conversation_id)) or SMALL_TALK
-            store.save_turn(connection, conversation_id, "agent", reply, language, "gemini")
-            print(f"({found['score']:.2f}, small talk)")
-            return reply, False
         row = found["rows"][0] if found["rows"] else None
         preview = search.fill_template(row) if row else ""
         in_review = search.SIMILARITY_REVIEW <= found["score"] < search.SIMILARITY_FLOOR
-        if not in_review or not decide.answers_guest(guest_text, preview):
-            store.save_turn(connection, conversation_id, "agent", UNSURE, language, "unsure")
+        checks = [
+            decide.is_small_talk(guest_text),
+            _history(guest_text, connection, conversation_id),
+        ]
+        if in_review:
+            checks.append(decide.answers_guest(guest_text, preview))
+        done = await asyncio.gather(*checks)
+        small_talk, history = done[0], done[1]
+        if small_talk:
+            reply = await asyncio.to_thread(speak.chat, guest_text, history) or SMALL_TALK
+            print(f"({found['score']:.2f}, small talk)")
+            audio = await _speak_saved(voice, reply, _save_agent(connection, conversation_id, reply, language, "gemini"))
+            return reply, False, audio
+        if not in_review or not done[2]:
             why = "below floor" if not in_review else "review no"
             print(f"({found['score']:.2f}, {why})")
-            return UNSURE, False
+            audio = await _speak_saved(voice, UNSURE, _save_agent(connection, conversation_id, UNSURE, language, "unsure"))
+            return UNSURE, False, audio
         reviewed = True
 
     picked = found["rows"]
@@ -111,31 +144,86 @@ def one_turn(guest_text, rows, connection, conversation_id):
         dates = [row for row in rows if row.get("sheet") == "dates"]
         picked = search.keep_named_nights(dates, guest_text)
     if not picked:
-        store.save_turn(connection, conversation_id, "agent", MISSING_NIGHTS, language, "unsure")
         print(f"({found['score']:.2f}, nights not in the file)")
-        return MISSING_NIGHTS, False
+        audio = await _speak_saved(
+            voice,
+            MISSING_NIGHTS,
+            _save_agent(connection, conversation_id, MISSING_NIGHTS, language, "unsure"),
+        )
+        return MISSING_NIGHTS, False, audio
 
     sentence = search.speak_rows(picked)
-    if decide.wording_ok(guest_text, sentence):
+    wording, history = await asyncio.gather(
+        decide.wording_ok(guest_text, sentence),
+        _history(guest_text, connection, conversation_id),
+    )
+    if wording:
         reply, source = sentence, "template"
     else:
-        rewritten = speak.rewrite(guest_text, sentence, picked, _history(guest_text, connection, conversation_id))
+        rewritten = await asyncio.to_thread(speak.rewrite, guest_text, sentence, picked, history)
         if rewritten and search.keeps_nights(rewritten, picked):
             reply, source = rewritten, "gemini"
         else:
             reply, source = sentence, "template"
-    store.save_turn(connection, conversation_id, "agent", reply, language, source)
     note = f"{source}, review" if reviewed else source
     print(f"({picked[0].get('sheet')}, {found['score']:.2f}, {note})")
-    return reply, False
+    audio = await _speak_saved(voice, reply, _save_agent(connection, conversation_id, reply, language, source))
+    return reply, False, audio
 
 
-def _history(guest_text, connection, conversation_id):
+async def _save_booking(connection, conversation_id, turn_index, language):
+    await run_db(store.save_escalation, connection, conversation_id, turn_index)
+    await run_db(store.save_turn, connection, conversation_id, "agent", HANDOFF, language, "escalation")
+
+
+async def _save_goodbye(connection, conversation_id):
+    await run_db(store.save_turn, connection, conversation_id, "agent", GOODBYE, "english", "template")
+    await run_db(store.end_conversation, connection, conversation_id)
+
+
+async def _save_agent(connection, conversation_id, reply, language, source):
+    await run_db(store.save_turn, connection, conversation_id, "agent", reply, language, source)
+
+
+async def _speak_saved(voice, reply, saving):
+    """Play or render the reply while the database write finishes."""
+    if voice is None:
+        await saving
+        return None
+    audio, _saved = await asyncio.gather(asyncio.to_thread(voice, reply), saving)
+    return audio
+
+
+async def _history(guest_text, connection, conversation_id):
     """Saved lines, including the current one. The current line alone when nothing was saved."""
-    saved = store.transcript(connection, conversation_id)
+    saved = await run_db(store.transcript, connection, conversation_id)
     if saved:
         return saved
     return f"Guest: {guest_text}"
+
+
+def _speak_and_listen(reply):
+    """Play the reply. If the guest talks, stop the voice and return their words."""
+    finished = threading.Event()
+
+    def run_voice():
+        try:
+            talk.play(reply)
+        except Exception as error:
+            print(f"voice skipped: {error}")
+        finally:
+            finished.set()
+
+    threading.Thread(target=run_voice, daemon=True).start()
+    return listen.listen_over(finished, talk.stop).strip()
+
+
+def _speak(reply):
+    print(f"agent> {reply}")
+    try:
+        talk.play(reply)
+    except Exception as error:
+        print(f"voice skipped: {error}")
 
 
 def ensure_workbook():
@@ -146,55 +234,75 @@ def ensure_workbook():
     print(f"wrote {WORKBOOK.name}")
 
 
-def speak_turn(guest_text, rows, connection, conversation_id):
+async def speak_turn(guest_text, rows, connection, conversation_id):
     """Print one guest line and the reply. Returns whether the call has ended."""
     print(f"you> {guest_text}")
-    reply, stopped = one_turn(guest_text, rows, connection, conversation_id)
-    print(f"agent> {reply}")
+    _reply, stopped, _audio = await one_turn(guest_text, rows, connection, conversation_id, voice=_speak)
     return stopped
 
 
-def run_wav(wav_path, rows):
+async def run_wav(wav_path, rows):
     """One file. Silence does not open a conversation."""
-    guest_text = listen.transcribe_file(wav_path).strip()
+    guest_text = (await asyncio.to_thread(listen.transcribe_file, wav_path)).strip()
     if not guest_text:
         print("silent, no turn")
         return
-    connection = store.open_database()
-    conversation_id = store.start_conversation(connection)
+    connection = await run_db(store.open_database)
+    conversation_id = await run_db(store.start_conversation, connection)
     print(f"conversation {conversation_id}")
     try:
-        speak_turn(guest_text, rows, connection, conversation_id)
+        await speak_turn(guest_text, rows, connection, conversation_id)
     finally:
         if connection is not None:
-            connection.close()
+            await run_db(connection.close)
 
 
-def run_mic(rows):
-    """One sentence at a time from the microphone, until the guest says goodbye."""
+async def run_mic(rows):
+    """The microphone stays open, including while a reply is playing."""
     connection = None
     conversation_id = None
-    print("Listening. Speak when you see the prompt, then pause. Say goodbye to end.")
+    pending = None
+    print("Listening. You can talk over the reply. Say goodbye to end.")
     try:
         while True:
-            print("listening...")
-            guest_text = listen.transcribe_mic().strip()
-            if not guest_text:
-                print("silent, no turn")
-                continue
+            if pending is None:
+                print("listening...")
+                guest_text = (await asyncio.to_thread(listen.transcribe_mic)).strip()
+                if not guest_text:
+                    print("silent, no turn")
+                    continue
+            else:
+                guest_text = pending
+                pending = None
             if conversation_id is None:
-                connection = store.open_database()
-                conversation_id = store.start_conversation(connection)
+                connection = await run_db(store.open_database)
+                conversation_id = await run_db(store.start_conversation, connection)
                 print(f"conversation {conversation_id}")
-            if speak_turn(guest_text, rows, connection, conversation_id):
+            print(f"you> {guest_text}")
+            reply, stopped, _audio = await one_turn(guest_text, rows, connection, conversation_id)
+            print(f"agent> {reply}")
+            overlap = await asyncio.to_thread(_speak_and_listen, reply)
+            if overlap:
+                kind = decide.label_utterance(overlap)
+                print(f"(barge-in, {kind})")
+                if kind == "interference":
+                    print(f"agent> {SORRY}")
+                    try:
+                        talk.play(SORRY)
+                    except Exception as error:
+                        print(f"voice skipped: {error}")
+                else:
+                    pending = overlap
+                    continue
+            if stopped:
                 break
     except KeyboardInterrupt:
         if conversation_id is not None:
-            store.end_conversation(connection, conversation_id)
+            await run_db(store.end_conversation, connection, conversation_id)
             print(f"\nended {conversation_id}")
     finally:
         if connection is not None:
-            connection.close()
+            await run_db(connection.close)
 
 
 def ready_rows():
@@ -206,7 +314,7 @@ def ready_rows():
     return search.load_rows(WORKBOOK)
 
 
-def main():
+async def main():
     load_env()
     sys.stdin.reconfigure(encoding="utf-8")
     sys.stdout.reconfigure(encoding="utf-8")
@@ -214,32 +322,33 @@ def main():
     if search.vectors_missing(WORKBOOK):
         raise SystemExit("Questions have no vectors yet. Run: python app.py --embed")
     rows = search.load_rows(WORKBOOK)
-    connection = store.open_database()
-    conversation_id = store.start_conversation(connection)
+    connection = await run_db(store.open_database)
+    conversation_id = await run_db(store.start_conversation, connection)
     print(f"conversation {conversation_id}")
     print("Ask about the homestay. Say goodbye to end.")
     try:
         while True:
-            guest_text = input("you> ").strip()
+            guest_text = (await asyncio.to_thread(input, "you> ")).strip()
             if not guest_text:
                 continue
-            reply, stopped = one_turn(guest_text, rows, connection, conversation_id)
-            print(f"agent> {reply}")
+            _reply, stopped, _audio = await one_turn(
+                guest_text, rows, connection, conversation_id, voice=_speak
+            )
             if stopped:
                 break
     except KeyboardInterrupt:
-        store.end_conversation(connection, conversation_id)
+        await run_db(store.end_conversation, connection, conversation_id)
         print(f"\nended {conversation_id}")
     finally:
         if connection is not None:
-            connection.close()
+            await run_db(connection.close)
 
 
 if __name__ == "__main__":
     if len(sys.argv) > 2 and sys.argv[1] == "--wav":
-        run_wav(sys.argv[2], ready_rows())
+        asyncio.run(run_wav(sys.argv[2], ready_rows()))
     elif len(sys.argv) > 1 and sys.argv[1] == "--mic":
-        run_mic(ready_rows())
+        asyncio.run(run_mic(ready_rows()))
     elif len(sys.argv) > 1 and sys.argv[1] == "--embed":
         load_env()
         ensure_workbook()
@@ -249,4 +358,4 @@ if __name__ == "__main__":
         load_env()
         store.show_conversation(sys.argv[2])
     else:
-        main()
+        asyncio.run(main())

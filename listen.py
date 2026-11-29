@@ -18,12 +18,18 @@ import requests
 DICTATION_URL = "https://api.wisprflow.ai/llm/dictation"
 SAMPLE_RATE = 16000
 SILENCE_RMS = 80
-# Time to notice "listening..." and start. A click does not count as speech.
-START_SECONDS = 12
-SPEECH_SECONDS = 0.4
-# Pause after real speech before the clip is sent. No extra API call.
-QUIET_SECONDS = 1.8
-LISTEN_SECONDS = 30
+# WebRTC looks at 30 ms of audio at a time.
+FRAME = 480
+# How long to wait for a person to start. Room noise does not count.
+START_SECONDS = 20
+# Pause after speech before the clip goes to Wispr.
+QUIET_SECONDS = 1.5
+LISTEN_SECONDS = 40
+# 1 is the middle setting. 0 hears more noise. 3 misses quiet speech.
+VAD_MODE = 1
+# Six voiced frames inside the last ten. A gap between words does not reset this.
+START_WINDOW = 10
+START_VOICED = 6
 
 
 def transcribe_file(wav_path):
@@ -37,10 +43,21 @@ def transcribe_file(wav_path):
 def transcribe_mic():
     """Record one sentence from the microphone, then send it to Wispr.
 
-    Silence, with nobody speaking, returns nothing. Phase 4 is the one that
-    keeps this microphone open while a reply is playing.
+    Silence, with nobody speaking, returns nothing.
     """
     wav_bytes = _record_sentence()
+    if wav_bytes is None:
+        return ""
+    return _dictate(wav_bytes)
+
+
+def listen_over(finished, on_speech):
+    """Listen while a reply is playing.
+
+    finished is set when playback ends. on_speech stops that playback.
+    Returns the guest's words, or nothing if they stayed quiet.
+    """
+    wav_bytes = _record_sentence(cancel=finished, on_start=on_speech)
     if wav_bytes is None:
         return ""
     return _dictate(wav_bytes)
@@ -107,57 +124,74 @@ def _rms(samples):
     return (total / count) ** 0.5
 
 
-def _record_sentence():
-    """Wait for real speech, then stop after a pause.
+def _record_sentence(cancel=None, on_start=None):
+    """Wait until a person is speaking, then stop after they pause.
 
-    The first moment measures the room. A short click does not start the
-    sentence. Quiet only ends the clip after speech has actually started.
+    WebRTC's voice detector decides this. A short gap inside a sentence
+    does not cancel it. Room noise does not print "hearing you".
     """
     import sounddevice as sd
 
-    block = int(SAMPLE_RATE * 0.1)
-    speech_needed = int(SPEECH_SECONDS / 0.1)
-    quiet_needed = int(QUIET_SECONDS / 0.1)
-    start_blocks = int(START_SECONDS / 0.1)
-    calibrate_blocks = 4
+    frame_seconds = FRAME / SAMPLE_RATE
+    quiet_needed = int(QUIET_SECONDS / frame_seconds)
+    start_limit = int(START_SECONDS / frame_seconds)
+    detector = _SpeechDetector()
     started = False
-    speech_run = 0
     quiet_run = 0
-    elapsed = 0
-    floor = None
-    pieces = []
-    with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16", blocksize=block) as stream:
-        for _ in range(int(LISTEN_SECONDS / 0.1)):
-            chunk, _overflowed = stream.read(block)
-            samples = chunk.reshape(-1)
-            level = _rms(samples)
-            pieces.append(samples.tobytes())
-            elapsed += 1
-            if calibrate_blocks:
-                floor = level if floor is None else max(floor, level)
-                calibrate_blocks -= 1
-                continue
-            cutoff = floor + max(SILENCE_RMS, floor)
-            if level >= cutoff:
-                speech_run += 1
+    recent = []
+    preroll = []
+    recorded = []
+    with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16", blocksize=FRAME) as stream:
+        for elapsed in range(int(LISTEN_SECONDS / frame_seconds)):
+            chunk, _overflowed = stream.read(FRAME)
+            frame = chunk.reshape(-1).tobytes()
+            voiced = detector.is_speech(frame)
+            recent.append(voiced)
+            if len(recent) > START_WINDOW:
+                recent.pop(0)
+            if voiced:
                 quiet_run = 0
-                if not started and speech_run >= speech_needed:
+            elif started:
+                quiet_run += 1
+            if not started:
+                preroll.append(frame)
+                if len(preroll) > 10:
+                    preroll.pop(0)
+                if cancel is not None and cancel.is_set():
+                    return None
+                if sum(recent) >= START_VOICED:
                     started = True
                     print("hearing you")
+                    if on_start is not None:
+                        on_start()
+                    recorded.extend(preroll)
+                elif elapsed >= start_limit:
+                    return None
             else:
-                speech_run = 0
-                if started:
-                    quiet_run += 1
-                    if quiet_run >= quiet_needed:
-                        break
-                elif elapsed >= start_blocks:
+                recorded.append(frame)
+                if quiet_run >= quiet_needed:
                     break
     if not started:
         return None
+    return _wav_bytes(b"".join(recorded))
+
+
+class _SpeechDetector:
+    """WebRTC VAD. The same detector used in browser calls. It does not transcribe."""
+
+    def __init__(self):
+        import webrtcvad
+        self.detector = webrtcvad.Vad(VAD_MODE)
+
+    def is_speech(self, frame):
+        return self.detector.is_speech(frame, SAMPLE_RATE)
+
+
+def _wav_bytes(frames):
     buffer = BytesIO()
     with wave.open(buffer, "wb") as handle:
         handle.setnchannels(1)
         handle.setsampwidth(2)
         handle.setframerate(SAMPLE_RATE)
-        handle.writeframes(b"".join(pieces))
+        handle.writeframes(frames)
     return buffer.getvalue()

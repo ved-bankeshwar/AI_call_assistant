@@ -1,0 +1,32 @@
+# The app, and Kokoro in its own container.
+# The transcript stays on Supabase. DATABASE_URL comes from .env.
+# Wispr stays on the Windows desktop because it owns the microphone.
+
+services:
+  kokoro:
+    build:
+      context: .
+      dockerfile: Dockerfile.kokoro
+    ports:
+      - "8765:8765"
+    environment:
+      PYTHONWARNINGS: "ignore::UserWarning,ignore::FutureWarning"
+    volumes:
+      - ./tts_scripts/.cache/huggingface:/cache/huggingface
+
+  app:
+    build: .
+    env_file: .env
+    environment:
+      KOKORO_HOST: kokoro
+      KOKORO_PORT: "8765"
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./homestay.xlsx:/app/homestay.xlsx
+      - model_cache:/root/.cache
+    depends_on:
+      - kokoro
+
+volumes:
+  model_cache:

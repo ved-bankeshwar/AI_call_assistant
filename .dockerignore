@@ -1,0 +1,14 @@
+.env
+.git
+.venv
+__pycache__/
+*.pyc
+
+llm/
+tts_scripts/.venvs/
+tts_scripts/.cache/
+tts_scripts/outputs/
+models/
+arnav.mp4
+*.wav
+*.mp4

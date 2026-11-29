@@ -3,4 +3,6 @@ psycopg[binary]>=3.2
 fastembed>=0.4
 typesafe-sdk>=0.7
 requests>=2.32
+aiohttp>=3.10
 sounddevice>=0.5
+webrtcvad-wheels>=2.0
