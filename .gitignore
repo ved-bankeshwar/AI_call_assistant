@@ -1,0 +1,12 @@
+.env
+__pycache__/
+*.pyc
+
+llm/.cache/
+llm/llama/
+llm/llama-cpu.zip
+llm/models/
+llm/Untitled
+
+tts_scripts/.venvs/
+tts_scripts/.cache/

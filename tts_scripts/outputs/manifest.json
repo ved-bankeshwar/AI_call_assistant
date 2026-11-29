@@ -1,0 +1,74 @@
+[
+  {
+    "id": "piper",
+    "ok": true,
+    "file": "piper.wav",
+    "elapsed_sec": 114.51,
+    "audio_sec": 9.94,
+    "sample_rate": 22050,
+    "voice": "en_US-lessac-high",
+    "device": "cpu",
+    "peak": 1.0,
+    "error": null
+  },
+  {
+    "id": "kokoro",
+    "ok": true,
+    "file": "kokoro.wav",
+    "elapsed_sec": 335.09,
+    "audio_sec": 11.97,
+    "sample_rate": 24000,
+    "voice": "af_heart",
+    "device": "cpu",
+    "peak": 0.492,
+    "error": null
+  },
+  {
+    "id": "qwen",
+    "ok": true,
+    "file": "qwen.wav",
+    "elapsed_sec": 149.64,
+    "audio_sec": 13.52,
+    "sample_rate": 24000,
+    "voice": "aiden",
+    "device": "cpu",
+    "peak": 0.9846,
+    "error": null
+  },
+  {
+    "id": "f5",
+    "ok": true,
+    "file": "f5.wav",
+    "elapsed_sec": 472.84,
+    "audio_sec": 14.77,
+    "sample_rate": 24000,
+    "voice": "basic_ref_en.wav",
+    "device": "cpu",
+    "peak": 1.0,
+    "error": null
+  },
+  {
+    "id": "chatterbox",
+    "ok": true,
+    "file": "chatterbox.wav",
+    "elapsed_sec": 145.43,
+    "audio_sec": 8.44,
+    "sample_rate": 24000,
+    "voice": "builtin",
+    "device": "cpu",
+    "peak": 1.0,
+    "error": null
+  },
+  {
+    "id": "qwen_arnav",
+    "ok": true,
+    "file": "qwen_arnav_2.wav",
+    "elapsed_sec": 61.22,
+    "audio_sec": 6.32,
+    "sample_rate": 24000,
+    "voice": "arnav.wav",
+    "device": "cpu",
+    "peak": 0.3142,
+    "error": null
+  }
+]

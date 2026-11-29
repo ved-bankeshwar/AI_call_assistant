@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>TTS comparison</title>
+  <style>
+    body { font-family: Segoe UI, sans-serif; margin: 2rem auto; max-width: 46rem;
+           padding: 0 1rem; background: #f6f4ef; color: #1c1915; }
+    h1 { margin-bottom: 0.25rem; }
+    blockquote { background: white; border-left: 4px solid #c4552a; margin: 1rem 0 1.5rem;
+                  padding: 0.8rem 1rem; }
+    article { background: white; border-radius: 10px; padding: 1rem 1.1rem; margin: 0.8rem 0; }
+    audio { width: 100%; margin-top: 0.4rem; }
+    .meta { color: #5c564e; font-size: 0.92rem; }
+    .err { color: #9b2c2c; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <h1>TTS comparison</h1>
+  <p>Same sentence from Kokoro, Piper, Qwen3-TTS, Chatterbox, and F5-TTS. Press play on each clip.</p>
+  <blockquote>Good morning. Your counselling slot is at 9:30 a.m. in room 214. Please listen for natural rhythm, clear pronunciation, and whether the voice sounds human.</blockquote>
+  <article><h2>Kokoro</h2><p>82M Apache-licensed model. Default voice is af_heart. Runs well on CPU.</p><audio controls preload="none" src="outputs/kokoro.wav"></audio><p class="meta">11.97s of audio · generated in 335.09s · 24000 Hz · voice: af_heart · cpu</p></article><article><h2>Piper</h2><p>Small ONNX model. Default voice is en_US-lessac-high. Usually the fastest of the five.</p><audio controls preload="none" src="outputs/piper.wav"></audio><p class="meta">9.94s of audio · generated in 114.51s · 22050 Hz · voice: en_US-lessac-high · cpu</p></article><article><h2>Qwen3-TTS</h2><p>Qwen3-TTS 0.6B CustomVoice, speaker aiden (American English). Heavier on CPU.</p><audio controls preload="none" src="outputs/qwen.wav"></audio><p class="meta">13.52s of audio · generated in 149.64s · 24000 Hz · voice: aiden · cpu</p></article><article><h2>Chatterbox</h2><p>Resemble AI Chatterbox English model with its built-in voice. About 0.5B parameters.</p><audio controls preload="none" src="outputs/chatterbox.wav"></audio><p class="meta">8.44s of audio · generated in 145.43s · 24000 Hz · voice: builtin · cpu</p></article><article><h2>F5-TTS</h2><p>Voice clone of the official English demo clip (F5TTS v1 Base). Weights are non-commercial.</p><audio controls preload="none" src="outputs/f5.wav"></audio><p class="meta">14.77s of audio · generated in 472.84s · 24000 Hz · voice: basic_ref_en.wav · cpu</p></article>
+</body>
+</html>

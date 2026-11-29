@@ -1,0 +1,6 @@
+openpyxl>=3.1
+psycopg[binary]>=3.2
+fastembed>=0.4
+typesafe-sdk>=0.7
+requests>=2.32
+sounddevice>=0.5
